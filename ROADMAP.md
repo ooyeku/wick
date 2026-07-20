@@ -1,0 +1,122 @@
+# Roadmap
+
+Two goals drive everything here: **extremely fast** and **simple to
+use** — in that order of risk, and deliberately interleaved so the
+speed work never costs the simplicity.
+
+Today wick interprets raw wasm bytes directly. Every instruction pays
+for a dispatch function call, LEB128 decoding of immediates, runtime
+scanning to locate branch targets, allocator-backed stack pushes, and
+a heap allocation of locals per function call. That is enormous
+headroom: the phases below aim for a 20–50× throughput improvement
+with no JIT, no codegen, and no new dependencies — the executor stays
+pure Zig, allocator-only.
+
+Constants across every phase: zero dependencies, the sandbox
+guarantees (imports are the only doorway; fuel, depth, stack, and
+memory budgets always enforced), decoder hardening against hostile
+input, and gaps surfacing as typed errors — never wrong answers.
+
+## Phase 0 — Measurement first
+
+You can't claim fast without numbers, and a working core shouldn't be
+rewritten blind.
+
+- [ ] `zig build bench`: a small suite of real workloads (fib,
+      memory-heavy loops, host-call ping-pong, string processing)
+      reporting ops/sec, so every later phase has a before/after.
+- [ ] Run the official WebAssembly spec test suite against wick.
+      This is the safety net that makes the core rewrite fearless —
+      hand-built tests alone guard too little of 2,400 lines of
+      semantics.
+- [ ] `zig build fuzz`: a decoder fuzz target, so the hardening
+      claims carry continuous proof.
+
+## Phase 1 — Pre-decoded IR (the single biggest win)
+
+Stop interpreting raw bytes. At decode time, translate each function
+body once into an internal instruction array:
+
+- [ ] Immediates fully decoded — LEB128 disappears from the hot path.
+- [ ] Branch targets resolved to direct indices — `br` becomes
+      `pc = target` instead of a forward scan for the matching `end`.
+- [ ] Validation performed once, at translation — the executor runs
+      pre-validated code and drops per-step paranoia. (The decoder
+      keeps every hostile-input check; trust moves, it doesn't
+      vanish.)
+
+This is the architecture of the fastest interpreters in the field,
+typically worth 5–15× on its own — and it *simplifies* the core: the
+executor becomes a clean loop over a flat array instead of a
+byte-stream parser.
+
+## Phase 2 — Kill the hot-loop overhead
+
+- [ ] One flat dispatch loop via Zig's labeled switch-continue
+      (threaded dispatch), replacing the per-instruction `step()`
+      call and frame re-fetch.
+- [ ] Preallocated stacks sized from `Limits` up front; locals live
+      inside the value-stack frame. Function calls become pointer
+      bumps — no per-call allocation, and the early-exit cleanup
+      machinery disappears with it.
+- [ ] Fuel charged per basic block (cost computed during Phase 1
+      translation) instead of per instruction. Same guarantee —
+      runaway code still dies — at a fraction of the cost. Exact
+      per-instruction metering stays available as an opt-in.
+- [ ] Cached memory base pointer with a single bounds check per
+      access.
+
+Target after Phases 1–2, measured by the Phase 0 suite: **20–50×
+current throughput** — from "a few thousand plugin calls per second"
+to "fast enough that you stop thinking about it."
+
+## Phase 3 — Simple to use
+
+The speed work above changes nothing user-facing. This phase is where
+the second goal gets its own features:
+
+- [ ] Typed guest calls — the mirror image of `wick.bind`. Calling an
+      export should not mean hand-packing `u64` bit patterns:
+
+      ```zig
+      const add = try instance.func("add", fn (i32, i32) i32);
+      const sum = try add.call(.{ 2, 3 });
+      ```
+
+- [ ] Guest memory helpers: writing strings and structs into guest
+      memory, an optional convention for guest-side allocation — the
+      things every embedding host reimplements by hand.
+- [ ] A `wick.Plugin` convenience wrapper: decode + instantiate +
+      limits + entry lookup in one call for the 90% case, with the
+      layered API still underneath.
+- [ ] An `examples/` directory with three small, complete programs: a
+      plugin host, a guest module built with Zig's wasm target, and a
+      host-function tour. For a library this size, examples are the
+      documentation.
+
+## Phase 4 — Superinstructions and polish
+
+Deliberately last, because these are diminishing returns that only
+make sense guided by Phase 0's numbers:
+
+- [ ] Fuse hot sequences during translation (e.g. `local.get
+      local.get i32.add` as one op).
+- [ ] Keep top-of-stack in a register.
+- [ ] Tune whatever opcodes the benchmarks say actually matter.
+
+## Horizon (explicitly not now)
+
+- **Wasm→Zig ahead-of-time translation** — a build tool that turns a
+  `.wasm` file into generated Zig source: native speed, still zero
+  runtime dependencies. Genuinely interesting, genuinely a separate
+  project.
+- **WASI-lite, SIMD, threads** — only if a real embedding needs them.
+  Every "no" here protects the simplicity goal.
+
+## Sequencing logic
+
+Correctness net first (Phase 0), then the two phases that transform
+performance (1–2), then ergonomics (3) — the typed-call API is what
+people actually touch, and it shouldn't be designed twice. The two
+goals reinforce each other: the pre-decoded IR is both the fastest
+and the cleanest architecture wick can have.
