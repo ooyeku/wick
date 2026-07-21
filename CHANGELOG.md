@@ -27,3 +27,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Decoder hardening: every section count bounded against the bytes
   backing it, LEB128 overflow rejection, `MAX_FUNCTION_LOCALS` and
   `MAX_TABLE_ENTRIES` caps.
+- Phase 0 instrumentation: `zig build bench` (four hand-assembled
+  wasm workloads, MIPS via fuel metering), `zig build fuzz` (decode
+  and execute targets), and `zig build spec` (official spec test
+  suite scoreboard, populated by `scripts/fetch-spec-tests.sh`).
+
+### Fixed
+
+- Decoding a 5-byte negative i32 constant (e.g. `i32.const` of
+  `i32.min`) panicked with an integer overflow in the sLEB128
+  sign-extension instead of decoding correctly.
+- Valid 10-byte sLEB128 i64 constants (e.g. `i64.const` of
+  `i64.min`) were rejected with `error.InvalidModule`.
+- sLEB128 final-byte payload bits that don't sign-extend are now
+  rejected as malformed instead of silently discarded.
+- Blocks with parameters (multi-value proposal) corrupted the value
+  stack and crashed; they now fail loudly with `error.UnsupportedOp`,
+  consistent with wick's other feature gaps.

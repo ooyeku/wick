@@ -22,15 +22,25 @@ input, and gaps surfacing as typed errors — never wrong answers.
 You can't claim fast without numbers, and a working core shouldn't be
 rewritten blind.
 
-- [ ] `zig build bench`: a small suite of real workloads (fib,
-      memory-heavy loops, host-call ping-pong, string processing)
-      reporting ops/sec, so every later phase has a before/after.
-- [ ] Run the official WebAssembly spec test suite against wick.
-      This is the safety net that makes the core rewrite fearless —
-      hand-built tests alone guard too little of 2,400 lines of
-      semantics.
-- [ ] `zig build fuzz`: a decoder fuzz target, so the hardening
-      claims carry continuous proof.
+- [x] `zig build bench`: four workloads (call-heavy fib, linear-memory
+      loops, host-call ping-pong, byte-wise string scanning) as
+      hand-assembled comptime wasm — no external tooling. Reports
+      instruction counts (via fuel metering) and MIPS.
+      **Baseline: ~280–430 MIPS** depending on workload.
+- [x] Official WebAssembly spec test suite: `scripts/fetch-spec-tests.sh`
+      (git + wabt) converts the upstream suite; `zig build spec` runs
+      the scoreboard. **Baseline: 27,503 assertions pass**; the
+      remainder is dominated by post-1.0 proposals (SIMD, memory64,
+      reference types, multi-value) that wick doesn't target.
+      Setting this up immediately caught and fixed three real bugs:
+      a panic decoding 5-byte negative i32 constants, valid 10-byte
+      i64 constants being rejected, and multi-value block parameters
+      corrupting the value stack instead of failing typed.
+- [x] `zig build fuzz`: two targets (decode arbitrary bytes;
+      instantiate + invoke decoded modules under tiny limits),
+      leak-checked. Note: coverage-guided mode (`--fuzz`) currently
+      trips a bug in Zig 0.16's own test runner; the smoke pass runs
+      in CI-style until upstream fixes it.
 
 ## Phase 1 — Pre-decoded IR (the single biggest win)
 

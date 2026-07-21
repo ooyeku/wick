@@ -95,6 +95,15 @@ dispatch and traps, fuel exhaustion, and an end-to-end test of the
 full plugin-host integration pattern (host imports, `user_data`,
 guest strings, export lookup and invocation).
 
+Three more build steps back the [roadmap](ROADMAP.md):
+
+- `zig build bench` — the benchmark suite (ReleaseFast), reporting
+  per-workload instruction counts and MIPS.
+- `zig build fuzz` — fuzz targets for the decoder and executor.
+- `zig build spec` — the official WebAssembly spec test suite
+  scoreboard; run `scripts/fetch-spec-tests.sh` once first (needs
+  git and wabt).
+
 ## License
 
 [MIT](LICENSE)

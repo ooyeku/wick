@@ -272,13 +272,21 @@ pub const Cursor = struct {
         var byte: u8 = 0;
         while (true) {
             byte = try self.readByte();
+            if (shift == 28) {
+                // Final byte of a 5-byte encoding: bits 4-6 lie past
+                // bit 31 and must sign-extend bit 3, or the value
+                // doesn't fit in i32 (malformed per spec).
+                const sign_bits: u8 = if ((byte & 0x08) != 0) 0x70 else 0x00;
+                if ((byte & 0x70) != sign_bits) return error.InvalidModule;
+            }
             result |= @as(i32, @intCast(byte & 0x7F)) << shift;
             if ((byte & 0x80) == 0) break;
             if (shift >= 28) return error.InvalidModule;
             shift += 7;
         }
-        if (shift < 32 and (byte & 0x40) != 0) {
-            // Sign-extend.
+        // Sign-extend. At shift 28 all 32 result bits were assigned,
+        // and shift + 7 would overflow both u5 and the shift range.
+        if (shift < 28 and (byte & 0x40) != 0) {
             result |= @as(i32, -1) << (shift + 7);
         }
         return result;
@@ -290,9 +298,15 @@ pub const Cursor = struct {
         var byte: u8 = 0;
         while (true) {
             byte = try self.readByte();
+            if (shift == 63) {
+                // Final byte of a 10-byte encoding: bits 1-6 lie past
+                // bit 63 and must sign-extend bit 0.
+                const sign_bits: u8 = if ((byte & 0x01) != 0) 0x7E else 0x00;
+                if ((byte & 0x7E) != sign_bits) return error.InvalidModule;
+            }
             result |= @as(i64, @intCast(byte & 0x7F)) << shift;
             if ((byte & 0x80) == 0) break;
-            if (shift >= 56) return error.InvalidModule;
+            if (shift >= 63) return error.InvalidModule;
             shift += 7;
         }
         if (shift < 57 and (byte & 0x40) != 0) {
@@ -1017,6 +1031,7 @@ fn step(
         0x01 => {}, // nop
         0x02 => { // block
             const bt = try readBlockType(frame);
+            try requireNoBlockParams(inst, bt);
             try labels.append(inst.allocator, .{
                 .kind = .block,
                 .arity = blockArity(inst, bt),
@@ -1025,7 +1040,7 @@ fn step(
         },
         0x03 => { // loop
             const bt = try readBlockType(frame);
-            _ = bt; // loop branches go to start, no result arity for branches
+            try requireNoBlockParams(inst, bt); // loop branches go to start, no result arity
             try labels.append(inst.allocator, .{
                 .kind = .loop,
                 .branch_target = frame.pc,
@@ -1035,6 +1050,7 @@ fn step(
         },
         0x04 => { // if
             const bt = try readBlockType(frame);
+            try requireNoBlockParams(inst, bt);
             const cond = try pop(vs);
             try labels.append(inst.allocator, .{
                 .kind = .@"if",
@@ -1509,38 +1525,17 @@ fn readU32Body(frame: *Frame) !u32 {
 }
 
 fn readI32Body(frame: *Frame) !i32 {
-    var result: i32 = 0;
-    var shift: u5 = 0;
-    var byte: u8 = 0;
-    while (true) {
-        byte = try readByteBody(frame);
-        result |= @as(i32, @intCast(byte & 0x7F)) << shift;
-        if ((byte & 0x80) == 0) break;
-        if (shift >= 28) return error.InvalidModule;
-        shift += 7;
-    }
-    if (shift < 32 and (byte & 0x40) != 0) {
-        result |= @as(i32, -1) << (shift + 7);
-    }
-    return result;
+    var c: Cursor = .{ .bytes = frame.body, .pos = frame.pc };
+    const v = try c.readI32();
+    frame.pc = c.pos;
+    return v;
 }
 
 fn readI64Body(frame: *Frame) !i64 {
-    var result: i64 = 0;
-    var shift: u6 = 0;
-    var byte: u8 = 0;
-    while (true) {
-        byte = try readByteBody(frame);
-        result |= @as(i64, @intCast(byte & 0x7F)) << shift;
-        if ((byte & 0x80) == 0) break;
-        if (shift >= 56) return error.InvalidModule;
-        shift += 7;
-    }
-    if (shift < 57 and (byte & 0x40) != 0) {
-        const ext_shift: u6 = @intCast(@as(u8, shift) + 7);
-        result |= @as(i64, -1) << ext_shift;
-    }
-    return result;
+    var c: Cursor = .{ .bytes = frame.body, .pos = frame.pc };
+    const v = try c.readI64();
+    frame.pc = c.pos;
+    return v;
 }
 
 // ---------------------------------------------------------------------------
@@ -1570,6 +1565,22 @@ fn blockArity(inst: *Instance, bt: BlockType) u32 {
         .value => 1,
         .type_idx => |i| if (i < inst.module.types.len) @intCast(inst.module.types[i].results.len) else 0,
     };
+}
+
+/// Blocks with parameters (the multi-value proposal) shift where a
+/// label's stack base sits; the label bookkeeping here doesn't model
+/// that, so executing one would corrupt the value stack. Refuse
+/// loudly instead — wick targets wasm 1.0 core.
+fn requireNoBlockParams(inst: *Instance, bt: BlockType) Error!void {
+    switch (bt) {
+        .type_idx => |i| {
+            if (i < inst.module.types.len and inst.module.types[i].params.len > 0) {
+                log.warn("block parameters (multi-value proposal) unsupported", .{});
+                return error.UnsupportedOp;
+            }
+        },
+        else => {},
+    }
 }
 
 fn doBranch(
@@ -2389,6 +2400,23 @@ test "fuel: infinite loop is stopped by the instruction budget" {
     // The instance survives fuel exhaustion; the next invoke gets a
     // fresh budget and fails the same way rather than compounding.
     try std.testing.expectError(error.OutOfFuel, invoke(&instance, 0, &.{}, &results));
+}
+
+test "sleb128 boundary decoding: full-width i32/i64 constants" {
+    // i32.min is a 5-byte sLEB (final byte uses the shift-28 group);
+    // i64.min is a 10-byte sLEB (final byte carries only bit 63).
+    // Both used to fail: i32 with a u5 overflow panic in the
+    // sign-extension, i64 with a spurious error.InvalidModule.
+    var c32: Cursor = .{ .bytes = &.{ 0x80, 0x80, 0x80, 0x80, 0x78 } };
+    try std.testing.expectEqual(@as(i32, std.math.minInt(i32)), try c32.readI32());
+    var c64: Cursor = .{ .bytes = &.{ 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x7F } };
+    try std.testing.expectEqual(@as(i64, std.math.minInt(i64)), try c64.readI64());
+
+    // Malformed: final-byte payload bits that don't sign-extend.
+    var bad32: Cursor = .{ .bytes = &.{ 0x80, 0x80, 0x80, 0x80, 0x4F } };
+    try std.testing.expectError(error.InvalidModule, bad32.readI32());
+    var bad64: Cursor = .{ .bytes = &.{ 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x7E } };
+    try std.testing.expectError(error.InvalidModule, bad64.readI64());
 }
 
 test "plugin-host usage pattern: import binding, user_data, guest string" {
