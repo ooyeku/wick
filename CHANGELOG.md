@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Pre-decoded IR core (roadmap Phase 1).** Function bodies are now
+  translated once at decode time into flat instruction arrays:
+  LEB128 immediates fully unpacked, branch targets resolved to
+  direct indices with precomputed stack unwinds, `block`/`loop`/
+  `end` compiled away, and stack heights validated per block. The
+  executor is a tight fetch/dispatch loop with no byte parsing, no
+  runtime label stack, and no forward scanning. All benchmarks
+  improved (up to 1.45×; the dispatch-loop and stack-allocation
+  overhauls are Phase 2), and the spec-suite score rose by 461
+  assertions because invalid modules are now rejected at decode.
+- Validation moved decode-ward: modules with stack-invalid bodies,
+  out-of-range local/global/function indices, or malformed control
+  nesting now fail `decode` with `error.InvalidModule` instead of
+  trapping mid-execution. Unsupported opcodes keep their run-time
+  semantics: a function containing one loads fine and errors with
+  `UnsupportedOp` only when the instruction is actually reached.
+
 ### Added
 
 - wasm 1.0 core execution: control flow, i32/i64 arithmetic, linear

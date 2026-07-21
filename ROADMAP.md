@@ -47,18 +47,27 @@ rewritten blind.
 Stop interpreting raw bytes. At decode time, translate each function
 body once into an internal instruction array:
 
-- [ ] Immediates fully decoded — LEB128 disappears from the hot path.
-- [ ] Branch targets resolved to direct indices — `br` becomes
-      `pc = target` instead of a forward scan for the matching `end`.
-- [ ] Validation performed once, at translation — the executor runs
-      pre-validated code and drops per-step paranoia. (The decoder
-      keeps every hostile-input check; trust moves, it doesn't
-      vanish.)
+- [x] Immediates fully decoded — LEB128 disappears from the hot path
+      (translate.zig; fixed 16-byte instructions, constants carried
+      as ready-to-push bit patterns).
+- [x] Branch targets resolved to direct indices — `br` is
+      `pc = target` plus a precomputed stack unwind ({height, keep}
+      packed in the immediate); `if`/`else` compile to conditional
+      jumps; `block`/`loop`/`end` compile to nothing. No runtime
+      label stack at all.
+- [x] Validation performed once, at translation — stack heights
+      checked per block, local/global/call indices bounds-checked,
+      dead code elided. The executor runs pre-validated IR; the
+      decoder keeps every hostile-input check. Unsupported opcodes
+      still fail loudly *when reached*: a function containing one
+      translates to its valid prefix plus a typed-error instruction.
 
-This is the architecture of the fastest interpreters in the field,
-typically worth 5–15× on its own — and it *simplifies* the core: the
-executor becomes a clean loop over a flat array instead of a
-byte-stream parser.
+Measured after landing: all four bench workloads faster (fib 9.1→7.8
+ms, memsum 27.3→22.2 ms, pingpong 7.6→6.4 ms, strcount 65.8→45.2 ms)
+with the big dispatch/stack wins deliberately left for Phase 2 — and
+the spec scoreboard *rose* to 27,964 passing (+461 over the Phase 0
+baseline, no per-file regressions) because translation-time
+validation now rejects invalid modules the old core accepted.
 
 ## Phase 2 — Kill the hot-loop overhead
 
