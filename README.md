@@ -38,6 +38,15 @@ binary, wick is the point on that curve.
       .{ .module_name = "env", .field_name = "log", .func = wick.bind(Host, Host.log) },
   };
   ```
+- **Typed guest calls** — the mirror image: resolve an export against
+  a Zig function type once and call it with native values. A missing
+  export fails with `error.ExportNotFound` and a mismatched one with
+  `error.SignatureMismatch`, both before any guest code runs:
+
+  ```zig
+  const add = try plugin.func("add", fn (i32, i32) i32);
+  const sum = try add.call(.{ 2, 3 });
+  ```
 - **Resource limits** — per-instance `Limits`: instruction fuel
   (a runaway module returns `error.OutOfFuel` instead of hanging your
   host), call-depth cap, value-stack cap, and a memory ceiling the
@@ -57,23 +66,45 @@ and WASI. Gaps surface as typed errors, never as wrong answers.
 ```zig
 const wick = @import("wick");
 
-var module = try wick.decode(allocator, wasm_bytes);
-defer module.deinit();
-
-var instance = try wick.instantiateWithLimits(allocator, &module, &imports, &host, .{
-    .fuel = 10_000_000,        // ~instructions per invoke
-    .max_memory_pages = 64,    // 4 MiB ceiling
+var plugin = try wick.Plugin.init(allocator, wasm_bytes, .{
+    .imports = &imports,
+    .user_data = &host,
+    .limits = .{
+        .fuel = 10_000_000,     // ~instructions per call
+        .max_memory_pages = 64, // 4 MiB ceiling
+    },
 });
-defer instance.deinit();
+defer plugin.deinit();
 
-const entry = module.findExport("activate", .func) orelse return error.NoEntry;
-var results: [1]u64 = undefined;
-_ = try wick.invoke(&instance, entry, &.{}, results[0..0]);
+// Resolve an export against a Zig signature, then call it with
+// native types. A missing or mismatched export fails here, before
+// any guest code runs.
+const add = try plugin.func("add", fn (i32, i32) i32);
+const sum = try add.call(.{ 2, 3 });
 ```
 
-Values cross the boundary as `u64` bit patterns (f32 in the low 32
-bits). For host functions, `wick.bind` hides that; for calling guest
-exports, you widen/narrow at the call site.
+`Plugin` is the one-call path; `decode` / `instantiateWithLimits` /
+`invoke` are still there underneath and reachable through
+`plugin.module` and `plugin.instance`.
+
+Anything bigger than a scalar crosses as a `(ptr, len)` pair into
+guest memory, since that is all wasm itself has. Point
+`wick.GuestAllocator` at whatever allocation exports your guest
+provides:
+
+```zig
+var ga = try wick.GuestAllocator.init(&plugin.instance, "alloc", "free");
+const ptr = try ga.dupe("hello, plugin");
+defer ga.free(ptr, 13) catch {};
+_ = try greet.call(.{ ptr, 13 });
+```
+
+`Instance` also has direct `slice`, `writeBytes`, `read`/`write`
+(little-endian scalars), and `readStruct`/`writeStruct` (for
+`extern struct`s) — every one bounds-checked against guest memory.
+
+See [examples/](examples/) for a complete host and a real Zig plugin
+compiled to wasm; `zig build example` builds and runs both.
 
 ## Install
 
@@ -95,7 +126,10 @@ dispatch and traps, fuel exhaustion, and an end-to-end test of the
 full plugin-host integration pattern (host imports, `user_data`,
 guest strings, export lookup and invocation).
 
-Three more build steps back the [roadmap](ROADMAP.md):
+Four more build steps back the [roadmap](ROADMAP.md):
+
+- `zig build example` — compile the example plugin to wasm and run
+  the host that loads it.
 
 - `zig build bench` — the benchmark suite (ReleaseFast), reporting
   per-workload instruction counts and MIPS.

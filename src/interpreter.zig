@@ -75,6 +75,11 @@ pub const Error = error{
     OutOfFuel,
     /// Wasm call nesting exceeded `Limits.max_call_depth`.
     CallDepthExceeded,
+    /// A named export the host asked for isn't in the module.
+    ExportNotFound,
+    /// An export exists but its wasm signature doesn't match the Zig
+    /// function type the host declared for it. See `guest.func`.
+    SignatureMismatch,
 } || std.mem.Allocator.Error;
 
 pub const PAGE_SIZE: u32 = 64 * 1024;
@@ -811,12 +816,84 @@ pub const Instance = struct {
         return self.memory[off .. off + len];
     }
 
+    /// Copy host bytes into guest memory at `off`.
+    pub fn writeBytes(self: *Instance, off: u32, bytes: []const u8) Error!void {
+        const dest = try self.slice(off, @intCast(bytes.len));
+        @memcpy(dest, bytes);
+    }
+
+    /// Read one little-endian scalar out of guest memory. `T` may be
+    /// any sized integer or `f32`/`f64`.
+    pub fn read(self: *Instance, comptime T: type, off: u32) Error!T {
+        const n = @sizeOf(T);
+        const src = try self.slice(off, n);
+        return switch (@typeInfo(T)) {
+            .int => std.mem.readInt(T, src[0..n], .little),
+            .float => @bitCast(std.mem.readInt(std.meta.Int(.unsigned, @bitSizeOf(T)), src[0..n], .little)),
+            else => @compileError("Instance.read supports integers and floats, not " ++ @typeName(T)),
+        };
+    }
+
+    /// Write one little-endian scalar into guest memory.
+    pub fn write(self: *Instance, comptime T: type, off: u32, value: T) Error!void {
+        const n = @sizeOf(T);
+        const dest = try self.slice(off, n);
+        switch (@typeInfo(T)) {
+            .int => std.mem.writeInt(T, dest[0..n], value, .little),
+            .float => std.mem.writeInt(
+                std.meta.Int(.unsigned, @bitSizeOf(T)),
+                dest[0..n],
+                @bitCast(value),
+                .little,
+            ),
+            else => @compileError("Instance.write supports integers and floats, not " ++ @typeName(T)),
+        }
+    }
+
+    /// Read an `extern struct` out of guest memory by raw layout.
+    ///
+    /// `T` must be an `extern` (C-layout) struct so its field offsets
+    /// match what the guest's toolchain emitted; a Zig-layout struct
+    /// has no guaranteed ordering and is rejected at compile time.
+    /// Wasm memory is little-endian, so this is a straight copy on a
+    /// little-endian host and unsupported on a big-endian one.
+    pub fn readStruct(self: *Instance, comptime T: type, off: u32) Error!T {
+        comptime assertGuestStruct(T);
+        var value: T = undefined;
+        const src = try self.slice(off, @sizeOf(T));
+        @memcpy(std.mem.asBytes(&value), src);
+        return value;
+    }
+
+    /// Write an `extern struct` into guest memory by raw layout. See
+    /// `readStruct` for the layout requirements.
+    pub fn writeStruct(self: *Instance, comptime T: type, off: u32, value: T) Error!void {
+        comptime assertGuestStruct(T);
+        const dest = try self.slice(off, @sizeOf(T));
+        @memcpy(dest, std.mem.asBytes(&value));
+    }
+
     /// Look up the type signature of a defined function by index in
     /// the function index space (imports + locals).
     pub fn funcType(self: *Instance, func_idx: u32) ?*const FuncType {
         return self.module.funcTypeOf(func_idx);
     }
 };
+
+/// Layout requirements for a struct crossing the host/guest boundary
+/// by raw bytes. Enforced at comptime so a mismatch is a build error
+/// rather than silently misread guest data.
+fn assertGuestStruct(comptime T: type) void {
+    const info = @typeInfo(T);
+    if (info != .@"struct" or info.@"struct".layout != .@"extern") {
+        @compileError("guest struct " ++ @typeName(T) ++
+            " must be an `extern struct` so its field layout matches the guest's");
+    }
+    if (@import("builtin").cpu.arch.endian() != .little) {
+        @compileError("readStruct/writeStruct copy raw wasm (little-endian) layout; " ++
+            "use the scalar read/write helpers on a big-endian host");
+    }
+}
 
 pub fn instantiate(
     allocator: std.mem.Allocator,
@@ -910,6 +987,15 @@ pub fn instantiateWithLimits(
             return error.UnknownImport;
         }
         imp_func_idx += 1;
+    }
+
+    // The start function, if the module declares one, runs as the
+    // last step of instantiation — per spec, before any export is
+    // callable. A trap here fails instantiation.
+    if (module.start_func) |start| {
+        const ft = inst.funcType(start) orelse return error.InvalidModule;
+        if (ft.params.len != 0 or ft.results.len != 0) return error.InvalidModule;
+        _ = try invoke(&inst, start, &.{}, &.{});
     }
 
     return inst;

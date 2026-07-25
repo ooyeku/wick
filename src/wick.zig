@@ -33,6 +33,7 @@ const interp = @import("interpreter.zig");
 
 pub const interpreter = interp;
 pub const bindings = @import("bindings.zig");
+pub const guest = @import("guest.zig");
 
 // ---------------------------------------------------------------------------
 // Stable core API
@@ -73,7 +74,16 @@ pub const invoke = interp.invoke;
 
 pub const bind = bindings.bind;
 
+// ---------------------------------------------------------------------------
+// Typed guest calls
+// ---------------------------------------------------------------------------
+
+pub const Func = guest.Func;
+pub const Plugin = guest.Plugin;
+pub const GuestAllocator = guest.Allocator;
+
 test {
     _ = interpreter;
     _ = bindings;
+    _ = guest;
 }

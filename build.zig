@@ -63,6 +63,32 @@ pub fn build(b: *std.Build) void {
     const fuzz_step = b.step("fuzz", "Run fuzz targets (add --fuzz for coverage-guided fuzzing)");
     fuzz_step.dependOn(&run_fuzz.step);
 
+    // Example: examples/plugin.zig is compiled to wasm, then embedded
+    // in examples/host.zig, which loads and drives it through wick.
+    const guest_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
+    const guest_exe = b.addExecutable(.{
+        .name = "plugin",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("examples/plugin.zig"),
+            .target = guest_target,
+            .optimize = .ReleaseSmall,
+        }),
+    });
+    guest_exe.entry = .disabled; // a plugin, not a program
+    guest_exe.rdynamic = true; // keep `export fn`s in the wasm
+
+    const host_mod = b.createModule(.{
+        .root_source_file = b.path("examples/host.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "wick", .module = wick_mod }},
+    });
+    host_mod.addAnonymousImport("plugin_wasm", .{ .root_source_file = guest_exe.getEmittedBin() });
+    const host_exe = b.addExecutable(.{ .name = "wick-example", .root_module = host_mod });
+    const run_example = b.addRunArtifact(host_exe);
+    const example_step = b.step("example", "Build the example plugin and run the host that loads it");
+    example_step.dependOn(&run_example.step);
+
     // Spec suite: `scripts/fetch-spec-tests.sh` populates spec-tests/,
     // then `zig build spec` runs the scoreboard.
     const spec_mod = b.createModule(.{

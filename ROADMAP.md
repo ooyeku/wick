@@ -114,24 +114,39 @@ superinstructions rather than in more loop plumbing.
 The speed work above changes nothing user-facing. This phase is where
 the second goal gets its own features:
 
-- [ ] Typed guest calls — the mirror image of `wick.bind`. Calling an
-      export should not mean hand-packing `u64` bit patterns:
+- [x] Typed guest calls — the mirror image of `wick.bind`. Calling an
+      export no longer means hand-packing `u64` bit patterns:
 
       ```zig
-      const add = try instance.func("add", fn (i32, i32) i32);
+      const add = try plugin.func("add", fn (i32, i32) i32);
       const sum = try add.call(.{ 2, 3 });
       ```
 
-- [ ] Guest memory helpers: writing strings and structs into guest
-      memory, an optional convention for guest-side allocation — the
-      things every embedding host reimplements by hand.
-- [ ] A `wick.Plugin` convenience wrapper: decode + instantiate +
-      limits + entry lookup in one call for the 90% case, with the
-      layered API still underneath.
-- [ ] An `examples/` directory with three small, complete programs: a
-      plugin host, a guest module built with Zig's wasm target, and a
-      host-function tour. For a library this size, examples are the
-      documentation.
+      The signature is checked against the module's at resolve time,
+      so a missing export (`error.ExportNotFound`) or a mismatched
+      one (`error.SignatureMismatch`) fails before any guest code
+      runs, and repeated calls skip the export-table lookup.
+- [x] Guest memory helpers on `Instance`: `writeBytes`, `read`/
+      `write` for little-endian scalars, and `readStruct`/
+      `writeStruct` for `extern struct`s (Zig-layout structs and
+      big-endian hosts are compile errors, not silent misreads).
+      Guest-side allocation is `wick.GuestAllocator`, pointed at
+      whatever export names the guest actually provides — wick
+      doesn't invent an ABI wasm doesn't have.
+- [x] A `wick.Plugin` convenience wrapper: decode + instantiate +
+      limits + entry lookup in one call, with `plugin.module` and
+      `plugin.instance` still exposing the layered API.
+- [x] An `examples/` directory: a real Zig plugin compiled to
+      `wasm32-freestanding` and a host that drives it — typed calls,
+      a host callback, guest-side allocation, direct memory reads,
+      and a runaway `spin()` contained by the fuel budget.
+      `zig build example` builds and runs both.
+
+Also fixed here, because `Plugin`'s whole promise is "instantiate
+correctly in one call": the module `start` function was decoded but
+never invoked, so a plugin's initializer silently never ran. It now
+runs as the last step of instantiation, as the spec requires
+(spec suite `start`: 9 → 16 passing, no regressions).
 
 ## Phase 4 — Superinstructions and polish
 

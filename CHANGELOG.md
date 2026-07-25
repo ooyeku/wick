@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Typed guest calls (roadmap Phase 3).** `wick.guest.func` resolves
+  an export against a Zig function type and returns a handle callable
+  with native values — the mirror image of `wick.bind`. Signatures
+  are checked at resolve time, so a missing export fails with
+  `error.ExportNotFound` and a mismatched one with
+  `error.SignatureMismatch` before any guest code runs.
+- `wick.Plugin`: decode + instantiate + limits in one call, with
+  `func`, `call`, and `hasFunc` on top and the layered API still
+  reachable via `plugin.module` / `plugin.instance`.
+- Guest memory helpers on `Instance`: `writeBytes`, `read`/`write`
+  for little-endian scalars, and `readStruct`/`writeStruct` for
+  `extern struct`s. Zig-layout structs and big-endian hosts are
+  compile errors rather than silent misreads.
+- `wick.GuestAllocator`: a bridge to whatever allocation exports a
+  guest provides (named by the host — wasm has no allocation ABI to
+  assume), with `alloc`, `dupe`, and `free`.
+- `examples/`: a real Zig plugin compiled to `wasm32-freestanding`
+  plus a host that drives it — typed calls, host callbacks,
+  guest-side allocation, direct memory reads, and fuel containment of
+  a runaway export. `zig build example` builds and runs both.
+- `error.ExportNotFound` and `error.SignatureMismatch` (additive).
+
+### Fixed
+
+- A module's `start` function was decoded but never invoked, so a
+  plugin's initializer silently never ran. It now runs as the last
+  step of instantiation, as the spec requires; a trap there fails
+  instantiation. Spec suite `start`: 9 → 16 passing, no regressions.
+
 ### Changed
 
 - **Hot-loop overhaul (roadmap Phase 2).** Threaded dispatch via
