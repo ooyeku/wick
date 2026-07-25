@@ -108,8 +108,10 @@ compiled to wasm; `zig build example` builds and runs both.
 
 ## Install
 
+Requires Zig 0.16.0 or newer.
+
 ```bash
-zig fetch --save git+https://github.com/ooyeku/wick
+zig fetch --save git+https://github.com/ooyeku/wick#v0.1.0
 ```
 
 ```zig
