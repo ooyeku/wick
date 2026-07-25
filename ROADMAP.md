@@ -4,18 +4,22 @@ Two goals drive everything here: **extremely fast** and **simple to
 use** — in that order of risk, and deliberately interleaved so the
 speed work never costs the simplicity.
 
-Today wick interprets raw wasm bytes directly. Every instruction pays
-for a dispatch function call, LEB128 decoding of immediates, runtime
-scanning to locate branch targets, allocator-backed stack pushes, and
-a heap allocation of locals per function call. That is enormous
-headroom: the phases below aim for a 20–50× throughput improvement
-with no JIT, no codegen, and no new dependencies — the executor stays
-pure Zig, allocator-only.
+**Phases 0–3 are done; Phase 4 was measured and rejected.** wick
+started out interpreting raw wasm bytes, paying per instruction for a
+dispatch function call, LEB128 decoding, runtime scanning to find
+branch targets, allocator-backed stack pushes, and a heap allocation
+of locals per call. It now translates each function once into
+pre-decoded IR and runs it through a threaded-dispatch loop over
+preallocated stacks, at **3–4× the original throughput** (roughly
+800–1550 MIPS) with no JIT, no codegen, and no new dependencies.
 
 Constants across every phase: zero dependencies, the sandbox
 guarantees (imports are the only doorway; fuel, depth, stack, and
 memory budgets always enforced), decoder hardening against hostile
 input, and gaps surfacing as typed errors — never wrong answers.
+
+What's left is the horizon list at the bottom: nothing there is
+scheduled, and each item is gated on a real embedder needing it.
 
 ## Phase 0 — Measurement first
 
@@ -148,15 +152,47 @@ never invoked, so a plugin's initializer silently never ran. It now
 runs as the last step of instantiation, as the spec requires
 (spec suite `start`: 9 → 16 passing, no regressions).
 
-## Phase 4 — Superinstructions and polish
+## Phase 4 — Superinstructions and polish — *investigated, rejected*
 
 Deliberately last, because these are diminishing returns that only
-make sense guided by Phase 0's numbers:
+make sense guided by Phase 0's numbers. **The numbers said no**, so
+nothing from this phase shipped. The measurements are recorded here
+so the question stays answered rather than re-litigated.
 
-- [ ] Fuse hot sequences during translation (e.g. `local.get
-      local.get i32.add` as one op).
-- [ ] Keep top-of-stack in a register.
-- [ ] Tune whatever opcodes the benchmarks say actually matter.
+**Step 1 — profile which sequences actually dominate.** Instrumenting
+the executor to count `(previous, current)` opcode transitions across
+all four workloads (286M transitions) gave a clear ranking:
+`local.get`→`i32.const` 13.7%, compare→branch 9.6%, `local.get`→load
+5.6%, `local.get`→`local.get` 3.2%.
+
+**Step 2 — fuse them and measure.** Four variants, each best-of-5
+against the pre-fusion build (positive = faster):
+
+| variant | fib | memsum | pingpong | strcount |
+|---|---|---|---|---|
+| 6 fusions incl. compare→branch | −9% | −15% | −3% | **+9%** |
+| 4 fusions, no compare→branch | −15% | +1% | −2% | +3% |
+| `local.get`+`i32.const` only | −14% | −13% | +1% | −7% |
+| same, without the `Instr.aux` field | −15% | −8% | 0% | −8% |
+
+Every variant is a net loss. Notably `fib` regresses ~15% while using
+none of the fused load forms, and the single hottest pair alone —
+13.7% of all transitions — still regresses three of four workloads.
+The saved dispatches don't pay for the cost of widening the dispatch
+loop; with ~175 arms it appears to be instruction-cache and
+code-layout bound, so every arm added slows down the arms that were
+already there.
+
+**Not attempted: keeping top-of-stack in a register.** On the
+evidence above it isn't recommended — it grows the code of *every*
+arm, which is the exact pressure that made fusion lose, at far
+greater risk than fusion carried.
+
+The reverted work is recoverable from this repository's history if a
+future change to the dispatch loop's size or shape makes the tradeoff
+worth re-measuring. The measurement harness (`zig build bench`) is
+the thing to trust — not the intuition that fewer instructions must
+mean more speed.
 
 ## Horizon (explicitly not now)
 
