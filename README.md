@@ -10,10 +10,12 @@ third-party code where the host controls every doorway (imports are
 the only way out of the sandbox) and every budget (memory ceiling,
 call depth, instruction fuel).
 
-wick is a deliberate interpreter, not a performance runtime: if you
-need near-native wasm speed, use a JIT engine; if you need a few
-thousand plugin calls per second, zero dependencies, and one static
-binary, wick is the point on that curve.
+wick is a deliberate interpreter, not a JIT: a compiling engine will
+still beat it by several times on compute-bound guests, and that
+tradeoff is the point. What you get instead is roughly **800–1550
+MIPS and 126M host calls per second** from a dependency-free library
+that compiles into your binary — fast enough that plugin calls belong
+on per-request and per-frame paths, not just at startup.
 
 ## Features
 
@@ -55,6 +57,31 @@ binary, wick is the point on that curve.
   bytes backing it, so a forged section can't drive a multi-gigabyte
   allocation; unimplemented opcodes fail loudly with
   `error.UnsupportedOp` rather than miscomputing silently.
+
+## Performance
+
+`zig build bench` on an M-series laptop, best of 5:
+
+| workload | time | MIPS |
+|---|---|---|
+| fib — call-heavy recursion | 2.99 ms | 851 |
+| memsum — linear-memory loops | 7.35 ms | 1516 |
+| pingpong — host-call round trips | 2.38 ms | 1387 (126M calls/s) |
+| strcount — byte-wise scanning | 15.19 ms | 1569 |
+
+Each function body is translated once at decode time into
+pre-decoded IR — immediates unpacked, branch targets resolved to
+direct indices, stack heights validated — and executed by a
+threaded-dispatch loop over preallocated stacks. Nothing inside the
+interpreter loop allocates.
+
+**Fuel metering costs 2–14%**, so there is no real speed argument for
+running untrusted code unmetered. Fuel is charged once per basic
+block; because a block has no internal branches, the total charged
+still equals the exact instruction count.
+
+[ROADMAP.md](ROADMAP.md) records how this was measured, including one
+optimization that was implemented, measured, and rejected.
 
 ## Non-goals (for now)
 
