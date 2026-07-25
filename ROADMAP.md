@@ -71,23 +71,43 @@ validation now rejects invalid modules the old core accepted.
 
 ## Phase 2 — Kill the hot-loop overhead
 
-- [ ] One flat dispatch loop via Zig's labeled switch-continue
-      (threaded dispatch), replacing the per-instruction `step()`
-      call and frame re-fetch.
-- [ ] Preallocated stacks sized from `Limits` up front; locals live
-      inside the value-stack frame. Function calls become pointer
-      bumps — no per-call allocation, and the early-exit cleanup
-      machinery disappears with it.
-- [ ] Fuel charged per basic block (cost computed during Phase 1
-      translation) instead of per instruction. Same guarantee —
-      runaway code still dies — at a fraction of the cost. Exact
-      per-instruction metering stays available as an opt-in.
-- [ ] Cached memory base pointer with a single bounds check per
-      access.
+- [x] One flat dispatch loop via Zig's labeled switch-continue
+      (threaded dispatch): every arm ends by handing the next opcode
+      straight to the dispatch label, so each opcode gets its own
+      indirect jump and its own branch-predictor history instead of
+      funnelling through one shared branch.
+- [x] Preallocated stacks sized from `Limits` up front, allocated
+      once per instance and reused across invocations; locals live
+      in the value stack alongside operands. A call is now a pointer
+      bump — the caller's arguments already sit where the callee's
+      parameters go — so nothing inside the loop allocates and the
+      early-exit cleanup machinery is gone.
+- [x] Fuel charged per basic block, cost computed at translation.
+      Because a block has no internal branches, the total charged
+      still equals the exact instruction count (verified: benchmark
+      instruction counts are unchanged to the digit).
+- [x] Single bounds check per memory access with a comptime-known
+      width, so an 8-byte load is one unaligned load instead of a
+      byte-at-a-time loop.
 
-Target after Phases 1–2, measured by the Phase 0 suite: **20–50×
-current throughput** — from "a few thousand plugin calls per second"
-to "fast enough that you stop thinking about it."
+Measured against the Phase 0 baseline on the benchmark suite:
+
+| workload | before | after | speedup |
+|---|---|---|---|
+| fib | 9.06 ms | 3.15 ms | 2.9× |
+| memsum | 27.26 ms | 7.19 ms | 3.8× |
+| pingpong | 7.61 ms | 2.44 ms | 3.1× |
+| strcount | 65.77 ms | 15.13 ms | 4.3× |
+
+In interpreter terms that is roughly 300 → 800–1550 MIPS, and host
+calls went from 39M/s to 123M/s. The spec scoreboard is unchanged
+across the whole phase (27,965 passing, zero regressions in all 157
+files).
+
+The original 20–50× target for Phases 1–2 was set before any
+measurement existed; with the numbers in hand, 3–4× is what this
+architecture yields, and the remaining headroom is in Phase 4's
+superinstructions rather than in more loop plumbing.
 
 ## Phase 3 — Simple to use
 

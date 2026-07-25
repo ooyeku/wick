@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Hot-loop overhaul (roadmap Phase 2).** Threaded dispatch via
+  labeled switch-continue (each opcode jumps directly to the next);
+  the value stack and frame array are preallocated per instance from
+  `Limits` and reused, with locals living in the value stack so a
+  call is a pointer bump rather than an allocation; fuel is charged
+  once per basic block; and memory accesses use a comptime-known
+  width, making an 8-byte load a single unaligned load. Nothing
+  inside the interpreter loop allocates. Measured against the
+  Phase 0 baseline: 2.9× (fib), 3.8× (memsum), 3.1× (pingpong),
+  4.3× (strcount) — roughly 300 → 800–1550 MIPS, and host calls from
+  39M/s to 123M/s. The spec scoreboard is unchanged (27,965 passing,
+  no regressions), and fuel accounting still matches the exact
+  instruction count.
+- `Limits.max_value_stack` now sizes one stack shared by every
+  frame's locals *and* operands (it previously bounded operands
+  alone), and that stack is allocated on the first `invoke` rather
+  than grown on demand. A very deep call chain of local-heavy
+  functions reaches the ceiling marginally sooner.
+- `Limits.fuel` is charged per basic block instead of per
+  instruction. Totals are identical for normal execution; a trap
+  partway through a block may consume that block's remaining cost.
+
 - **Pre-decoded IR core (roadmap Phase 1).** Function bodies are now
   translated once at decode time into flat instruction arrays:
   LEB128 immediates fully unpacked, branch targets resolved to

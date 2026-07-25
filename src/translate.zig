@@ -52,6 +52,16 @@ pub const RET_TARGET: u32 = std.math.maxInt(u32);
 
 pub const Instr = struct {
     op: u8,
+    /// Nonzero only on a basic-block leader, where it holds the
+    /// number of instructions in that block. The executor charges
+    /// fuel once per block instead of once per instruction; since a
+    /// basic block has no internal branches, entering it means
+    /// running all of it, so the total charged equals the exact
+    /// instruction count (a trap mid-block may over-charge the
+    /// remainder, which only ever ends execution sooner).
+    ///
+    /// Packs into the padding after `op`, so `Instr` stays 16 bytes.
+    block_cost: u32 = 0,
     imm: u64 = 0,
 };
 
@@ -506,10 +516,60 @@ pub fn translateFunction(
         }
     }
 
+    const code = try arena.dupe(Instr, t.out.items);
+    try computeBlockCosts(gpa, code, t.extras.items);
     return .{
-        .code = try arena.dupe(Instr, t.out.items),
+        .code = code,
         .extras = try arena.dupe(u64, t.extras.items),
     };
+}
+
+/// Mark basic-block leaders and record each block's instruction
+/// count, so the executor can charge fuel once per block. A leader
+/// is the first instruction, any branch target, or the fall-through
+/// of a conditional branch.
+fn computeBlockCosts(gpa: std.mem.Allocator, code: []Instr, extras: []const u64) !void {
+    if (code.len == 0) return;
+    const leader = try gpa.alloc(bool, code.len);
+    defer gpa.free(leader);
+    @memset(leader, false);
+    leader[0] = true;
+
+    for (code, 0..) |in, i| {
+        switch (in.op) {
+            0x0C => { // br (never targets the function label — that compiles to OP_RET)
+                const tgt = brTarget(in.imm);
+                if (tgt != RET_TARGET) leader[tgt] = true;
+            },
+            0x0D, OP_BR_IF_Z => { // conditional: target and fall-through
+                const tgt = brTarget(in.imm);
+                if (tgt != RET_TARGET) leader[tgt] = true;
+                if (i + 1 < code.len) leader[i + 1] = true;
+            },
+            0x0E => { // br_table: every entry in its group
+                const base: u32 = @truncate(in.imm);
+                const n: u32 = @truncate(in.imm >> 32);
+                for (extras[base .. base + n + 1]) |e| {
+                    const tgt = brTarget(e);
+                    if (tgt != RET_TARGET) leader[tgt] = true;
+                }
+            },
+            else => {},
+        }
+    }
+
+    // Walk backwards so each leader picks up the run length to the
+    // next one.
+    var run: u32 = 0;
+    var i: usize = code.len;
+    while (i > 0) {
+        i -= 1;
+        run += 1;
+        if (leader[i]) {
+            code[i].block_cost = run;
+            run = 0;
+        }
+    }
 }
 
 /// Translate every local function of `module` into `module.code_ir`.
